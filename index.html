@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Simple Family Tree Builder</title>
+<style>
+  :root {
+    --box-bg: #f7fafc;
+    --box-border: #cbd5e0;
+    --box-hover: #e2e8f0;
+    --accent: #3182ce;
+    --accent-light: #bee3f8;
+    --line: #94a3b8;
+    --text: #1a202c;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    height: 100%;
+    margin: 0;
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial, "Noto Sans", "Liberation Sans", sans-serif;
+    color: var(--text);
+    background: #ffffff;
+  }
+
+  #app {
+    height: 100%;
+    display: grid;
+    grid-template-rows: auto 1fr;
+  }
+
+  header {
+    padding: 10px 14px;
+    border-bottom: 1px solid #e5e7eb;
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    background: #fafafa;
+  }
+
+  header h1 {
+    font-size: 16px;
+    margin: 0;
+    font-weight: 600;
+  }
+
+  header .hint {
+    font-size: 12px;
+    color: #4b5563;
+  }
+
+  /* Canvas area */
+  #canvas {
+    position: relative;
+    overflow: auto;
+    background: #f9fafb;
+  }
+
+  /* Center an oversized workspace for comfortable dragging */
+  .workspace {
+    position: relative;
+    width: 3000px;
+    height: 2000px;
+    margin: 0 auto;
+    background:
+      linear-gradient(#ffffff, #ffffff) padding-box,
+      radial-gradient(circle at 20px 20px, #eef2ff 2px, transparent 3px) 0 0/40px 40px;
+    border-left: 1px solid #eef2ff;
+    border-right: 1px solid #eef2ff;
+  }
+
+  /* SVG for connection lines */
+  svg.connections {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  /* Person box */
+  .person {
+    position: absolute;
+    min-width: 140px;
+    max-width: 200px;
+    padding: 10px 12px;
+    border: 1px solid var(--box-border);
+    border-radius: 8px;
+    background: var(--box-bg);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+    cursor: grab;
+    transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
+  }
+  .person:active { cursor: grabbing; }
+  .person:hover { background: var(--box-hover); border-color: #b6c2d1; }
+
+  .name {
+    font-weight: 600;
+    outline: none;
+    user-select: none;
+  }
+  .name[contenteditable="true"] {
+    user-select: text;
+    cursor: text;
+  }
+
+  /* Plus buttons around the box */
+  .handles {
+    position: absolute;
+    inset: 0;
+    pointer-events: none; /* enable pointer only on buttons */
+  }
+  .handle {
+    pointer-events: auto;
+    position: absolute;
+    width: 20px;
+    height: 20px;
+    border-radius: 999px;
+    background: white;
+    border: 1px solid #d1d5db;
+    color: var(--accent);
+    display: grid;
+    place-items: center;
+    font-size: 14px;
+    line-height: 1;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+    opacity: 0;
+    transition: opacity 0.12s, transform 0.12s, background 0.15s;
+  }
+  .handle:hover { background: var(--accent-light); transform: scale(1.08); }
+  .person:hover .handle,
+  .person.show-handles .handle { opacity: 1; }
+
+  .handle.up    { top: -12px; left: 50%; transform: translateX(-50%); }
+  .handle.down  { bottom: -12px; left: 50%; transform: translateX(-50%); }
+  .handle.left  { left: -12px; top: 50%; transform: translateY(-50%); }
+  .handle.right { right: -12px; top: 50%; transform: translateY(-50%); }
+
+  /* Badge for type (optional, small) */
+  .badge {
+    margin-top: 6px;
+    font-size: 11px;
+    color: #6b7280;
+  }
+
+  /* Selection highlight (when clicked) */
+  .person.selected {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(49,130,206,0.15);
+  }
+
+  /* Controls */
+  .controls {
+    margin-left: auto;
+    display: flex;
+    gap: 8px;
+  }
+  .btn {
+    font-size: 13px;
+    padding: 6px 10px;
+    border: 1px solid #d1d5db;
+    background: white;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .btn:hover { background: #f3f4f6; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>Simple Family Tree</h1>
+    <div class="hint">Hover or click a box to add relatives. Drag boxes. Click names to rename.</div>
+    <div class="controls">
+      <button class="btn" id="centerMe">Center view</button>
+      <button class="btn" id="toggleLines">Toggle lines</button>
+      <button class="btn" id="clearAll">Clear all</button>
+    </div>
+  </header>
+  <div id="canvas">
+    <div class="workspace" id="workspace">
+      <svg class="connections" id="connections"></svg>
+    </div>
+  </div>
+</div>
+
+<script>
+(function() {
+  // Core data structures
+  const state = {
+    nodes: new Map(), // id -> { id, x, y, el }
+    edges: [],        // { from, to, kind } kind: 'parent','child','spouse','sibling'
+    showLines: true,
+    selectedId: null,
+  };
+
+  const workspace = document.getElementById('workspace');
+  const svg = document.getElementById('connections');
+
+  // Utility: create IDs
+  let idSeq = 1;
+  const nextId = () => 'n' + (idSeq++);
+
+  // Utility: create a person box element
+  function createPerson(id, x, y, label = 'Person') {
+    const el = document.createElement('div');
+    el.className = 'person';
+    el.style.left = x + 'px';
+    el.style.top = y + 'px';
+    el.dataset.id = id;
+
+    const name = document.createElement('div');
+    name.className = 'name';
+    name.textContent = label;
+    name.contentEditable = true;
+    name.addEventListener('focus', () => el.classList.add('editing'));
+    name.addEventListener('blur', () => el.classList.remove('editing'));
+    name.addEventListener('keydown', (e) => {
+      // Prevent new lines
+      if (e.key === 'Enter') { e.preventDefault(); name.blur(); }
+    });
+
+    const handles = document.createElement('div');
+    handles.className = 'handles';
+
+    const up = document.createElement('button');
+    up.className = 'handle up';
+    up.title = 'Add parent';
+    up.textContent = '+';
+
+    const down = document.createElement('button');
+    down.className = 'handle down';
+    down.title = 'Add child';
+    down.textContent = '+';
+
+    const left = document.createElement('button');
+    left.className = 'handle left';
+    left.title = 'Add sibling';
+    left.textContent = '+';
+
+    const right = document.createElement('button');
+    right.className = 'handle right';
+    right.title = 'Add spouse';
+    right.textContent = '+';
+
+    handles.appendChild(up);
+    handles.appendChild(down);
+    handles.appendChild(left);
+    handles.appendChild(right);
+
+    const badge = document.createElement('div');
+    badge.className = 'badge';
+    badge.textContent = 'Click name to edit';
+
+    el.appendChild(name);
+    el.appendChild(badge);
+    el.appendChild(handles);
+
+    // Show handles on click for touch or keyboard users
+    el.addEventListener('click', (e) => {
+      if (!el.classList.contains('show-handles')) {
+        document.querySelectorAll('.person.show-handles').forEach(p => p.classList.remove('show-handles'));
+        el.classList.add('show-handles');
+      }
+      selectNode(id);
+      e.stopPropagation();
+    });
+
+    // Handle adding relatives
+    up.addEventListener('click', (e) => { e.stopPropagation(); addRelative(id, 'parent'); });
+    down.addEventListener('click', (e) => { e.stopPropagation(); addRelative(id, 'child'); });
+    left.addEventListener('click', (e) => { e.stopPropagation(); addRelative(id, 'sibling'); });
+    right.addEventListener('click', (e) => { e.stopPropagation(); addRelative(id, 'spouse'); });
+
+    // Dragging
+    enableDrag(el);
+
+    // Save node
+    state.nodes.set(id, { id, x, y, el });
+    workspace.appendChild(el);
+    return el;
+  }
+
+  function selectNode(id) {
+    state.selectedId = id;
+    document.querySelectorAll('.person.selected').forEach(el => el.classList.remove('selected'));
+    const node = state.nodes.get(id);
+    if (node) node.el.classList.add('selected');
+  }
+
+  function addRelative(baseId, kind) {
+    const base = state.nodes.get(baseId);
+    if (!base) return;
+    const gapX = 200;  // horizontal gap
+    const gapY = 120;  // vertical gap
+
+    let x = base.x, y = base.y, label = 'Person';
+    if (kind === 'parent') { y = base.y - gapY; label = 'Parent'; }
+    if (kind === 'child')  { y = base.y + gapY; label = 'Child'; }
+    if (kind === 'sibling') { x = base.x - gapX; label = 'Sibling'; }
+    if (kind === 'spouse') { x = base.x + gapX; label = 'Spouse'; }
+
+    // If a spot is occupied, gently offset to find free space
+    const pos = findFreeSpot(x, y);
+    const id = nextId();
+    createPerson(id, pos.x, pos.y, label);
+
+    // Register connection (for lines)
+    let from = baseId, to = id, edgeKind = kind;
+    // Normalize parent/child edges to a single semantic direction
+    if (kind === 'child') { edgeKind = 'child'; from = baseId; to = id; }
+    if (kind === 'parent') { edgeKind = 'parent'; from = id; to = baseId; } // parent -> child
+    if (kind === 'spouse') { edgeKind = 'spouse'; from = baseId; to = id; }
+    if (kind === 'sibling') { edgeKind = 'sibling'; from = baseId; to = id; }
+
+    state.edges.push({ from, to, kind: edgeKind });
+    redrawLines();
+  }
+
+  function findFreeSpot(x, y) {
+    const pad = 20;
+    const w = 160;
+    const h = 70;
+    let cx = x, cy = y;
+    let attempts = 0;
+    while (isOccupied(cx, cy, w, h) && attempts < 20) {
+      cx += 30 * ((attempts % 2 === 0) ? 1 : -1);
+      cy += 18;
+      attempts++;
+    }
+    return { x: cx, y: cy };
+  }
+
+  function isOccupied(x, y, w, h) {
+    for (const { el } of state.nodes.values()) {
+      const r = el.getBoundingClientRect();
+      const wr = workspace.getBoundingClientRect();
+      const nx = r.left - wr.left;
+      const ny = r.top - wr.top;
+      const nw = el.offsetWidth;
+      const nh = el.offsetHeight;
+      const overlap = !(x + w < nx || nx + nw < x || y + h < ny || ny + nh < y);
+      if (overlap) return true;
+    }
+    return false;
+  }
+
+  // Dragging implementation
+  function enableDrag(el) {
+    let startX = 0, startY = 0, origX = 0, origY = 0, dragging = false;
+
+    const onMouseDown = (e) => {
+      // Ignore mousedown inside the editable name
+      if (e.target.closest('.name') && document.activeElement === e.target.closest('.name')) return;
+      dragging = true;
+      startX = e.clientX;
+      startY = e.clientY;
+      const n = state.nodes.get(el.dataset.id);
+      origX = n.x;
+      origY = n.y;
+      selectNode(el.dataset.id);
+      document.addEventListener('mousemove', onMouseMove);
+      document.addEventListener('mouseup', onMouseUp);
+    };
+
+    const onMouseMove = (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      const nx = Math.max(10, Math.min(workspace.clientWidth - el.offsetWidth - 10, origX + dx));
+      const ny = Math.max(10, Math.min(workspace.clientHeight - el.offsetHeight - 10, origY + dy));
+      el.style.left = nx + 'px';
+      el.style.top = ny + 'px';
+      const n = state.nodes.get(el.dataset.id);
+      n.x = nx; n.y = ny;
+      redrawLines();
+    };
+
+    const onMouseUp = () => {
+      dragging = false;
+      document.removeEventListener('mousemove', onMouseMove);
+      document.removeEventListener('mouseup', onMouseUp);
+    };
+
+    el.addEventListener('mousedown', onMouseDown);
+    // Touch support
+    el.addEventListener('touchstart', (e) => {
+      const t = e.touches[0];
+      dragging = true;
+      startX = t.clientX;
+      startY = t.clientY;
+      const n = state.nodes.get(el.dataset.id);
+      origX = n.x;
+      origY = n.y;
+      selectNode(el.dataset.id);
+      document.addEventListener('touchmove', onTouchMove, { passive: false });
+      document.addEventListener('touchend', onTouchEnd);
+    });
+    const onTouchMove = (e) => {
+      e.preventDefault();
+      const t = e.touches[0];
+      const dx = t.clientX - startX;
+      const dy = t.clientY - startY;
+      const nx = Math.max(10, Math.min(workspace.clientWidth - el.offsetWidth - 10, origX + dx));
+      const ny = Math.max(10, Math.min(workspace.clientHeight - el.offsetHeight - 10, origY + dy));
+      el.style.left = nx + 'px';
+      el.style.top = ny + 'px';
+      const n = state.nodes.get(el.dataset.id);
+      n.x = nx; n.y = ny;
+      redrawLines();
+    };
+    const onTouchEnd = () => {
+      dragging = false;
+      document.removeEventListener('touchmove', onTouchMove);
+      document.removeEventListener('touchend', onTouchEnd);
+    };
+  }
+
+  // Draw lines between boxes using SVG
+  function redrawLines() {
+    if (!state.showLines) { svg.innerHTML = ''; return; }
+    const wr = workspace.getBoundingClientRect();
+    const pathElems = [];
+
+    function centerOf(el) {
+      const r = el.getBoundingClientRect();
+      const x = r.left - wr.left + r.width / 2;
+      const y = r.top - wr.top + r.height / 2;
+      return { x, y };
+    }
+
+    // Helper to route lines with slight offsets to reduce overlap
+    function drawSegment(a, b, kind) {
+      const color = kind === 'spouse' ? '#22c55e' :
+                    kind === 'sibling' ? '#f59e0b' :
+                    '#64748b';
+      const strokeDasharray = kind === 'spouse' ? '0' : '0';
+      const thickness = kind === 'spouse' ? 2.5 : 2;
+
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      const mx = a.x, my = a.y;
+      const tx = b.x, ty = b.y;
+
+      // Slight "elbow" to keep it clean
+      const midX = (mx + tx) / 2;
+      const d = `M ${mx} ${my} C ${midX} ${my}, ${midX} ${ty}, ${tx} ${ty}`;
+
+      path.setAttribute('d', d);
+      path.setAttribute('fill', 'none');
+      path.setAttribute('stroke', color);
+      path.setAttribute('stroke-width', thickness);
+      path.setAttribute('stroke-linecap', 'round');
+      if (strokeDasharray !== '0') path.setAttribute('stroke-dasharray', strokeDasharray);
+      return path;
+    }
+
+    for (const edge of state.edges) {
+      const from = state.nodes.get(edge.from);
+      const to   = state.nodes.get(edge.to);
+      if (!from || !to) continue;
+      const a = centerOf(from.el);
+      const b = centerOf(to.el);
+      pathElems.push(drawSegment(a, b, edge.kind));
+    }
+
+    // Render
+    svg.setAttribute('width', workspace.clientWidth);
+    svg.setAttribute('height', workspace.clientHeight);
+    svg.innerHTML = '';
+    pathElems.forEach(p => svg.appendChild(p));
+  }
+
+  // Controls
+  document.getElementById('centerMe').addEventListener('click', () => {
+    const me = state.nodes.get('me');
+    if (!me) return;
+    const canvas = document.getElementById('canvas');
+    const wr = workspace.getBoundingClientRect();
+    const targetX = me.x + me.el.offsetWidth / 2;
+    const targetY = me.y + me.el.offsetHeight / 2;
+    const scrollLeft = Math.max(0, targetX - canvas.clientWidth / 2);
+    const scrollTop  = Math.max(0, targetY - canvas.clientHeight / 2);
+    canvas.scrollTo({ left: scrollLeft, top: scrollTop, behavior: 'smooth' });
+  });
+
+  document.getElementById('toggleLines').addEventListener('click', () => {
+    state.showLines = !state.showLines;
+    redrawLines();
+  });
+
+  document.getElementById('clearAll').addEventListener('click', () => {
+    // Keep "Me" only
+    for (const [id, node] of state.nodes) {
+      if (id !== 'me') node.el.remove();
+    }
+    state.nodes.forEach((node, id) => { if (id !== 'me') state.nodes.delete(id); });
+    state.edges = [];
+    redrawLines();
+    selectNode('me');
+  });
+
+  // Initialize root "Me" node at center of workspace
+  function init() {
+    const centerX = workspace.clientWidth / 2 - 80;
+    const centerY = workspace.clientHeight / 2 - 40;
+    const meEl = createPerson('me', centerX, centerY, 'Me');
+    selectNode('me');
+
+    // Center viewport on "Me"
+    const canvas = document.getElementById('canvas');
+    const targetX = centerX + meEl.offsetWidth / 2;
+    const targetY = centerY + meEl.offsetHeight / 2;
+    const scrollLeft = Math.max(0, targetX - canvas.clientWidth / 2);
+    const scrollTop  = Math.max(0, targetY - canvas.clientHeight / 2);
+    canvas.scrollTo({ left: scrollLeft, top: scrollTop });
+
+    // Redraw lines on resize
+    window.addEventListener('resize', redrawLines);
+    // Hide handles when clicking empty space
+    workspace.addEventListener('click', () => {
+      document.querySelectorAll('.person.show-handles').forEach(p => p.classList.remove('show-handles'));
+      document.querySelectorAll('.person.selected').forEach(el => el.classList.remove('selected'));
+      state.selectedId = null;
+    });
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>
